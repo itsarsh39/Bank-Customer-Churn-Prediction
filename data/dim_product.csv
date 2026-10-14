@@ -1,0 +1,5 @@
+ProductCountID,ProductCountLabel,RiskProfile,RecommendedAction
+1,1 Product (Monoline),Extremely High Risk,Immediate Cross-Sell Campaign (Credit Card / Savings)
+2,2 Products (Dual Service),Low Risk / Optimal,Relationship Maintenance & Loyalty Rewards
+3,3 Products (Multi-Account),High Risk / Complexity,Account Rationalization & Service Review
+4,4 Products (Over-Leveraged),Critical Risk / Dissatisfaction,High-Touch Account Intervention

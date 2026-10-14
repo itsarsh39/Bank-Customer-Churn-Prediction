@@ -1,0 +1,239 @@
+/* =============================================================================
+   POWER BI DAX MEASURE LIBRARY: BANK CUSTOMER CHURN ANALYTICS
+   Copy and paste these measures into your Power BI Model
+   Recommended: Create an empty table named '_Measures' to organize them
+============================================================================= */
+
+// =============================================================================
+// SECTION 1: CORE PORTFOLIO & CUSTOMER BASE METRICS
+// =============================================================================
+
+Total Customers = 
+COUNTROWS('Dim_Customer')
+
+Total Active Members = 
+CALCULATE(
+    [Total Customers],
+    'Fact_Account_Snapshot'[IsActiveMember] = 1
+)
+
+Total Inactive Members = 
+CALCULATE(
+    [Total Customers],
+    'Fact_Account_Snapshot'[IsActiveMember] = 0
+)
+
+Active Member Rate % = 
+DIVIDE([Total Active Members], [Total Customers], 0)
+
+Total Portfolio Deposit Balance = 
+SUM('Fact_Account_Snapshot'[Balance])
+
+Average Customer Balance = 
+AVERAGE('Fact_Account_Snapshot'[Balance])
+
+Average Estimated Salary = 
+AVERAGE('Fact_Account_Snapshot'[EstimatedSalary])
+
+Average Credit Score = 
+AVERAGE('Dim_Customer'[CreditScore])
+
+Average Tenure Years = 
+AVERAGE('Dim_Customer'[TenureYears])
+
+// =============================================================================
+// SECTION 2: CHURN METRICS (HISTORICAL & PREDICTED)
+// =============================================================================
+
+Actual Churned Customers = 
+CALCULATE(
+    [Total Customers],
+    'Fact_Churn_Predictions'[ActualChurn] = 1
+)
+
+Actual Churn Rate % = 
+DIVIDE([Actual Churned Customers], [Total Customers], 0)
+
+Predicted Churned Customers (Default 50% Cutoff) = 
+CALCULATE(
+    [Total Customers],
+    'Fact_Churn_Predictions'[PredictedChurn] = 1
+)
+
+Predicted Churn Rate % = 
+DIVIDE([Predicted Churned Customers (Default 50% Cutoff)], [Total Customers], 0)
+
+Average Predicted Churn Probability = 
+AVERAGE('Fact_Churn_Predictions'[ChurnProbability])
+
+Model Accuracy % = 
+VAR CorrectPredictions = 
+    CALCULATE(
+        [Total Customers],
+        FILTER(
+            'Fact_Churn_Predictions',
+            'Fact_Churn_Predictions'[ActualChurn] = 'Fact_Churn_Predictions'[PredictedChurn]
+        )
+    )
+RETURN
+    DIVIDE(CorrectPredictions, [Total Customers], 0)
+
+// =============================================================================
+// SECTION 3: FINANCIAL CAPITAL AT RISK & CLV
+// =============================================================================
+
+Capital Lost to Historical Churn = 
+CALCULATE(
+    SUM('Fact_Account_Snapshot'[Balance]),
+    'Fact_Churn_Predictions'[ActualChurn] = 1
+)
+
+Portfolio Capital at Risk (Prob >= 50%) = 
+CALCULATE(
+    SUM('Fact_Account_Snapshot'[Balance]),
+    'Fact_Churn_Predictions'[ChurnProbability] >= 0.50
+)
+
+Annual Revenue Generated = 
+SUM('Fact_Account_Snapshot'[AnnualRevenue])
+
+Annual Revenue at Risk = 
+CALCULATE(
+    SUM('Fact_Account_Snapshot'[AnnualRevenue]),
+    'Fact_Churn_Predictions'[ChurnProbability] >= 0.50
+)
+
+Total Customer Lifetime Value (CLV) = 
+SUM('Fact_Churn_Predictions'[CustomerLifetimeValue])
+
+Average Customer Lifetime Value = 
+AVERAGE('Fact_Churn_Predictions'[CustomerLifetimeValue])
+
+CLV at Risk (High-Risk Segments) = 
+CALCULATE(
+    SUM('Fact_Churn_Predictions'[CustomerLifetimeValue]),
+    'Fact_Churn_Predictions'[ChurnProbability] >= 0.50
+)
+
+High Value At Risk Customer Count = 
+CALCULATE(
+    [Total Customers],
+    'Fact_Churn_Predictions'[CustomerSegment] = "High Value AT RISK"
+)
+
+High Value Safe Customer Count = 
+CALCULATE(
+    [Total Customers],
+    'Fact_Churn_Predictions'[CustomerSegment] = "High Value Safe"
+)
+
+// =============================================================================
+// SECTION 4: DYNAMIC WHAT-IF RISK THRESHOLD PARAMETERS
+// Note: Create a What-If Parameter in Power BI named 'ChurnThreshold'
+// Range: 0.10 to 0.90, Step: 0.05, Default: 0.50
+// =============================================================================
+
+Selected Churn Threshold = 
+SELECTEDVALUE('ChurnThreshold'[ChurnThreshold Value], 0.50)
+
+Dynamic Flagged Customers = 
+VAR CurrentThreshold = [Selected Churn Threshold]
+RETURN
+CALCULATE(
+    [Total Customers],
+    FILTER(
+        'Fact_Churn_Predictions',
+        'Fact_Churn_Predictions'[ChurnProbability] >= CurrentThreshold
+    )
+)
+
+Dynamic Flagged Rate % = 
+DIVIDE([Dynamic Flagged Customers], [Total Customers], 0)
+
+Dynamic Capital at Risk ($) = 
+VAR CurrentThreshold = [Selected Churn Threshold]
+RETURN
+CALCULATE(
+    SUM('Fact_Account_Snapshot'[Balance]),
+    FILTER(
+        'Fact_Churn_Predictions',
+        'Fact_Churn_Predictions'[ChurnProbability] >= CurrentThreshold
+    )
+)
+
+Dynamic CLV at Risk ($) = 
+VAR CurrentThreshold = [Selected Churn Threshold]
+RETURN
+CALCULATE(
+    SUM('Fact_Churn_Predictions'[CustomerLifetimeValue]),
+    FILTER(
+        'Fact_Churn_Predictions',
+        'Fact_Churn_Predictions'[ChurnProbability] >= CurrentThreshold
+    )
+)
+
+// =============================================================================
+// SECTION 5: RETENTION CAMPAIGN ROI & SIMULATOR
+// Note: Create What-If Parameters:
+// 1. 'RetentionSuccessRate' (Range: 5% to 50%, Step: 5%, Default: 20%)
+// 2. 'RetentionCostPerCustomer' (Range: $10 to $500, Step: $10, Default: $100)
+// =============================================================================
+
+Selected Retention Rate % = 
+SELECTEDVALUE('RetentionSuccessRate'[RetentionSuccessRate Value], 0.20)
+
+Selected Cost Per Customer = 
+SELECTEDVALUE('RetentionCostPerCustomer'[RetentionCostPerCustomer Value], 100)
+
+Total Campaign Cost ($) = 
+[Dynamic Flagged Customers] * [Selected Cost Per Customer]
+
+Retained Customer Volume = 
+ROUND([Dynamic Flagged Customers] * [Selected Retention Rate %], 0)
+
+Gross Saved Deposit Capital ($) = 
+[Dynamic Capital at Risk ($)] * [Selected Retention Rate %]
+
+Gross Saved Annual Revenue ($) = 
+VAR CurrentThreshold = [Selected Churn Threshold]
+VAR RevAtRisk = 
+    CALCULATE(
+        SUM('Fact_Account_Snapshot'[AnnualRevenue]),
+        FILTER(
+            'Fact_Churn_Predictions',
+            'Fact_Churn_Predictions'[ChurnProbability] >= CurrentThreshold
+        )
+    )
+RETURN
+    RevAtRisk * [Selected Retention Rate %]
+
+Net Campaign ROI ($) = 
+[Gross Saved Annual Revenue ($)] - [Total Campaign Cost ($)]
+
+Retention Campaign ROI % = 
+DIVIDE([Net Campaign ROI ($)], [Total Campaign Cost ($)], 0)
+
+// =============================================================================
+// SECTION 6: REGIONAL & DEMOGRAPHIC BENCHMARK RATIOS
+// =============================================================================
+
+Germany Churn Rate % = 
+CALCULATE(
+    [Actual Churn Rate %],
+    'Dim_Geography'[CountryName] = "Germany"
+)
+
+France Churn Rate % = 
+CALCULATE(
+    [Actual Churn Rate %],
+    'Dim_Geography'[CountryName] = "France"
+)
+
+Spain Churn Rate % = 
+CALCULATE(
+    [Actual Churn Rate %],
+    'Dim_Geography'[CountryName] = "Spain"
+)
+
+Regional Risk Index = 
+DIVIDE([Germany Churn Rate %], [Actual Churn Rate %], 1)

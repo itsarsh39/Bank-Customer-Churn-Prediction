@@ -1,0 +1,4 @@
+GeographyID,CountryName,CountryCode,CurrencyCode,RegionalRiskTier
+1,France,FRA,EUR,Low
+2,Germany,DEU,EUR,High
+3,Spain,ESP,EUR,Medium

@@ -23,6 +23,17 @@ try:
 except ImportError:
     print("SHAP not installed. Please pip install shap")
 
+import os
+import sys
+
+# Ensure project root is in path
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+import src.database_manager as dbm
+
 # Create directories
 os.makedirs('data', exist_ok=True)
 os.makedirs('images', exist_ok=True)
@@ -38,6 +49,7 @@ def main():
     # ---------------------------------------------------------
     print("\n--- PHASE 1: Loading & Cleaning Data ---")
     df = pd.read_csv('data/churn_modelling.csv')
+    df_raw = df.copy()
     
     # Cleaning
     # Drop irrelevant columns: RowNumber, CustomerId, Surname
@@ -274,6 +286,120 @@ def main():
     plt.title("CLV vs Churn Probability Segmentation")
     plt.savefig('images/08_clv_segments.png')
     plt.close()
+
+    # ---------------------------------------------------------
+    # PROMPT 12 & 13: Power BI & SQL Database Sync
+    # ---------------------------------------------------------
+    print("\n--- PHASE 9: Scoring Full Customer Base & Power BI/SQL Sync ---")
+    feature_cols = X_train.columns.tolist()
+
+    # Scale the full dataset X
+    X_full_scaled = scaler.transform(X)
+    X_full_scaled_df = pd.DataFrame(X_full_scaled, columns=feature_cols)
+
+    rf_probs_full = best_model.predict_proba(X_full_scaled_df)[:, 1]
+    rf_preds_full = best_model.predict(X_full_scaled_df)
+
+    # 1. Enriched Full Export for Power BI
+    df_export = df_raw.copy().reset_index(drop=True)
+    df_export['ChurnProb'] = np.round(rf_probs_full, 4)
+    df_export['ChurnPred'] = rf_preds_full
+    df_export['Actual'] = df_export['Exited']
+
+    df_export['AnnualRevenue'] = np.round(df_export['EstimatedSalary'] * 0.02, 2)
+    df_export['ExpectedLifetime'] = np.round(5 * (1 - df_export['ChurnProb']), 2)
+    df_export['CLV'] = np.round(df_export['AnnualRevenue'] * df_export['ExpectedLifetime'], 2)
+
+    # Risk Tiers
+    df_export['RiskTier'] = 'Low Risk'
+    df_export.loc[df_export['ChurnProb'] >= 0.30, 'RiskTier'] = 'Medium Risk'
+    df_export.loc[df_export['ChurnProb'] >= 0.50, 'RiskTier'] = 'High Risk'
+    df_export.loc[df_export['ChurnProb'] >= 0.70, 'RiskTier'] = 'Critical Risk'
+
+    median_clv = df_export['CLV'].median()
+    df_export['Segment'] = 'Low Risk'
+    df_export.loc[(df_export['CLV'] > median_clv) & (df_export['ChurnProb'] > 0.5), 'Segment'] = 'High Value AT RISK'
+    df_export.loc[(df_export['CLV'] <= median_clv) & (df_export['ChurnProb'] > 0.5), 'Segment'] = 'Low Value AT RISK'
+    df_export.loc[(df_export['CLV'] > median_clv) & (df_export['ChurnProb'] <= 0.5), 'Segment'] = 'High Value Safe'
+
+    df_export['GeographyLabel'] = df_export['Geography']
+    df_export.insert(0, 'RowID', range(1, len(df_export) + 1))
+    df_export.to_csv('customer_churn_export.csv', index=False)
+    print(f"Exported customer_churn_export.csv: {df_export.shape} (Full 10,000 customers)")
+
+    # 2. SHAP Explainability Export
+    try:
+        explainer_pbi = shap.TreeExplainer(best_model)
+        X_sample_pbi = X_test_scaled.sample(500, random_state=42)
+        shap_values_pbi = explainer_pbi.shap_values(X_sample_pbi)
+
+        if isinstance(shap_values_pbi, list):
+            sv_pbi = shap_values_pbi[1]
+        elif len(np.array(shap_values_pbi).shape) == 3:
+            sv_pbi = np.array(shap_values_pbi)[:, :, 1]
+        else:
+            sv_pbi = shap_values_pbi
+
+        mean_abs_shap = np.abs(sv_pbi).mean(axis=0)
+        shap_summary = pd.DataFrame({
+            'Feature': feature_cols,
+            'MeanAbsSHAP': mean_abs_shap
+        }).sort_values('MeanAbsSHAP', ascending=False)
+        shap_summary.to_csv('shap_feature_importance.csv', index=False)
+        print(f"Exported shap_feature_importance.csv: {shap_summary.shape}")
+        top_feature = shap_summary.iloc[0]['Feature']
+    except Exception as e:
+        print(f"SHAP Export Warning: {e}")
+        top_feature = 'AgeBucket'
+
+    # 3. Database Initialization & Sync
+    print("\n--- PHASE 10: Syncing Relational Database (data/bank_churn.db) ---")
+    dbm.initialize_database()
+    dbm.populate_core_tables()
+
+    predictions_sync_df = pd.DataFrame({
+        'CustomerId': df_export['CustomerId'],
+        'ActualChurn': df_export['Actual'],
+        'ChurnProbability': df_export['ChurnProb'],
+        'PredictedChurn': df_export['ChurnPred'],
+        'RiskTier': df_export['RiskTier'],
+        'CLV': df_export['CLV'],
+        'CustomerSegment': df_export['Segment'],
+        'TopSHAPDriver': top_feature
+    })
+    dbm.sync_predictions(predictions_sync_df)
+
+    # 4. Export Star Schema Dimensional CSVs for Power BI
+    conn = dbm.get_connection()
+    pd.read_sql_query("SELECT * FROM Dim_Customer;", conn).to_csv('data/dim_customer.csv', index=False)
+    pd.read_sql_query("SELECT * FROM Dim_Geography;", conn).to_csv('data/dim_geography.csv', index=False)
+    pd.read_sql_query("SELECT * FROM Dim_Product;", conn).to_csv('data/dim_product.csv', index=False)
+    pd.read_sql_query("SELECT * FROM Fact_Account_Snapshot;", conn).to_csv('data/fact_account_snapshot.csv', index=False)
+    pd.read_sql_query("SELECT * FROM Fact_Churn_Predictions;", conn).to_csv('data/fact_churn_predictions.csv', index=False)
+
+    print("\nExecuting sample SQL analytical KPI query (Model Decile Analysis from SQLite):")
+    decile_query = """
+    WITH Deciles AS (
+        SELECT 
+            ActualChurn, 
+            ChurnProbability, 
+            CustomerLifetimeValue,
+            NTILE(10) OVER (ORDER BY ChurnProbability DESC) AS RiskDecile
+        FROM Fact_Churn_Predictions
+    )
+    SELECT 
+        RiskDecile,
+        COUNT(*) AS TotalCount,
+        SUM(ActualChurn) AS ActualChurners,
+        ROUND(AVG(ChurnProbability)*100, 2) AS AvgRiskPct,
+        ROUND(SUM(CustomerLifetimeValue), 2) AS DecileCLV
+    FROM Deciles
+    GROUP BY RiskDecile
+    ORDER BY RiskDecile;
+    """
+    decile_res = pd.read_sql_query(decile_query, conn)
+    conn.close()
+    print(decile_res.to_string(index=False))
 
     # ---------------------------------------------------------
     # PROMPT 14: Save Model & Scaler
